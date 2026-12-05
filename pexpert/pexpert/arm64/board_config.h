@@ -91,11 +91,21 @@
 #include <pexpert/arm64/BCM2837.h>
 
 #define MAX_L2_CLINE                   6
-#define MAX_CPUS                       4
+#define MAX_CPUS                       8 /* the Raspberry Pi has four; the boards this runs on now have up to eight */
 #define MAX_CPU_CLUSTERS               1
 
 #define CORE_NCTRS                     8 /* Placeholder; KPC is not enabled for this target */
 #endif  /* ARM64_BOARD_CONFIG_BCM2837 */
+
+#ifdef ARM64_BOARD_CONFIG_HAYDN
+#include <pexpert/arm64/HAYDN.h>
+
+#define MAX_L2_CLINE                   6
+#define MAX_CPUS                       8 /* 4x Cortex-A55, 3x Cortex-A78, 1x Cortex-X1 */
+#define MAX_CPU_CLUSTERS               3 /* one per cluster: A55 (mpidr 0x0xx), A78 (0x1xx), X1 (0x2xx) */
+
+#define CORE_NCTRS                     8 /* Placeholder; KPC is not enabled for this target */
+#endif  /* ARM64_BOARD_CONFIG_HAYDN */
 
 #ifdef ARM64_BOARD_CONFIG_VMAPPLE
 #include <pexpert/arm64/VMAPPLE.h>

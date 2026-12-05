@@ -213,6 +213,14 @@
 /* D-Cache. */
 #define MMU_CLINE   6
 
+#elif defined (HAYDN) /* SM8350: Cortex-A55 (32/64KB), Cortex-A78 and Cortex-X1 (64KB) */
+
+/* I-Cache, 64-byte lines on all three cores. */
+#define MMU_I_CLINE 6
+
+/* D-Cache, 64-byte lines. */
+#define MMU_CLINE   6
+
 #elif defined (VMAPPLE)
 
 /* I-Cache. */

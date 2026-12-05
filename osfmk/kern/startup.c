@@ -156,6 +156,7 @@
 #include <security/mac_mach_internal.h>
 #if CONFIG_VNGUARD
 extern void vnguard_policy_init(void);
+extern void minimac_policy_init(void);
 #endif
 #endif
 
@@ -721,6 +722,9 @@ kernel_bootstrap_thread(void)
 	kernel_bootstrap_log("vnguard_policy_init");
 	vnguard_policy_init();
 #endif
+	/* stand-ins for the AMFI and Sandbox policies (bsd/kern/kern_minimac.c) */
+	kernel_bootstrap_log("minimac_policy_init");
+	minimac_policy_init();
 #endif
 
 #if CONFIG_DTRACE
@@ -734,7 +738,8 @@ kernel_bootstrap_thread(void)
 	csm_initialize_provisioning_profiles();
 #endif
 
-#ifndef BCM2837
+/* the bring-up targets boot without an img4/AMFI implementation, which the trust cache needs */
+#if !defined(BCM2837) && !defined(HAYDN)
 	kernel_bootstrap_log("trust_cache_init");
 
 	/* Initialize the runtime for the trust cache interface */
