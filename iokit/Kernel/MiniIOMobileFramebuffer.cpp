@@ -99,9 +99,9 @@ static uint8_t  gFBCalls[128];          /* how many calls of each selector were 
  * really there (in QEMU the loader makes the panel exactly this size and nothing is scaled).
  * Boot-args fbwidth= and fbheight= change the size reported.
  */
-#define kFBDefaultWidth         1200
-#define kFBDefaultHeight        2400
-#define kFBDotsPerInch           440
+#define kFBDefaultWidth         1125
+#define kFBDefaultHeight        2436
+#define kFBDotsPerInch           458
 
 static TUNABLE(uint32_t, gFBWidth, "fbwidth", kFBDefaultWidth);
 static TUNABLE(uint32_t, gFBHeight, "fbheight", kFBDefaultHeight);

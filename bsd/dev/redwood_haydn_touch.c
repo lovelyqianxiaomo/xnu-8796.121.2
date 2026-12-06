@@ -103,7 +103,9 @@ say(const char *format, ...)
 	vsnprintf(line, sizeof(line), format, list);
 	va_end(list);
 	printf("%s", line);
-	loader_log_line(line);
+	/* loader_log_line(line): dropped on purpose. The loader and this thread share that buffer and
+	 * its lock; with both sides taking it, a run can wedge before it ever gets back to the loader.
+	 * Everything said here still lands in the kernel's own log, which the loader copies out. */
 }
 
 /*
@@ -573,8 +575,11 @@ static struct {
 	uint32_t x, y;
 } contact[FTS_MAX_TOUCHES];
 
+static uint32_t empty_reports;                  /* consecutive frames that list no finger at all */
+
 static struct {
 	uint32_t polls, reports, touches, bad, last_x, last_y;
+	uint32_t presses, lifts;                /* what the queue saw, to tell a stuck contact at a glance */
 } seen;
 
 static void
@@ -589,6 +594,8 @@ post_touch(uint32_t id, uint32_t event, uint32_t x, uint32_t y)
 		contact[id].seen = true;
 		if (contact[id].down) {
 			contact[id].down = false;
+			seen.lifts++;
+			say("haydn-touch: finger %u up (the report says so) at %u, %u\n", id, contact[id].x, contact[id].y);
 			redwood_touch_post(REDWOOD_TOUCH_UP, id, contact[id].x, contact[id].y);
 		}
 		return;
@@ -613,6 +620,8 @@ post_touch(uint32_t id, uint32_t event, uint32_t x, uint32_t y)
 	contact[id].seen = true;
 	if (!contact[id].down) {
 		contact[id].down = true;
+		seen.presses++;
+		say("haydn-touch: finger %u down at %u, %u\n", id, nx, ny);
 		redwood_touch_post(REDWOOD_TOUCH_DOWN, id, nx, ny);
 	} else if (contact[id].x != nx || contact[id].y != ny) {
 		redwood_touch_post(REDWOOD_TOUCH_MOVE, id, nx, ny);
@@ -655,9 +664,22 @@ report_parse(const uint8_t *report)
 	for (uint32_t id = 0; id < FTS_MAX_TOUCHES; id++) {
 		if (contact[id].down && !contact[id].seen) {
 			contact[id].down = false;
+			seen.lifts++;
+			say("haydn-touch: finger %u up (gone from the report) at %u, %u\n", id, contact[id].x, contact[id].y);
 			redwood_touch_post(REDWOOD_TOUCH_UP, id, contact[id].x, contact[id].y);
 		}
 	}
+}
+
+static bool
+any_contact_down(void)
+{
+	for (uint32_t id = 0; id < FTS_MAX_TOUCHES; id++) {
+		if (contact[id].down) {
+			return true;
+		}
+	}
+	return false;
 }
 
 static void
@@ -681,7 +703,19 @@ chip_poll(void)
 		    *(const uint32_t *)(report + 8), *(const uint32_t *)(report + 12),
 		    report[1] & 0x0f);
 	}
+	/*
+	 * The frame that ends a touch has a finger count of zero: the chip stops listing the finger
+	 * rather than sending it with the up event, and this frame used to be thrown away before
+	 * report_parse -- so the sweep that lifts a contact no longer in the report never ran. A tap
+	 * then reached the queue as a press with no end, which is a long press upstairs. Parse the
+	 * empty frame as well, but only after two in a row, so that a single stray zero read in the
+	 * middle of a drag cannot lift a finger that is still on the glass.
+	 */
 	if (report[1] & 0x0f) {
+		empty_reports = 0;
+		report_parse(report);
+	} else if (any_contact_down() && ++empty_reports >= 2) {
+		empty_reports = 0;
 		report_parse(report);
 	}
 }
@@ -873,8 +907,11 @@ power_on(void)
 	PE_parse_boot_argn("touch_noio", &noio, sizeof(noio));
 	PE_parse_boot_argn("touch_noavdd", &noavdd, sizeof(noavdd));
 	/* A cold boot leaves both rails down. Discharge the analog one first, so that the chip sees a real
-	 * power-on and not a rail that never fell. */
-	gpio_output(PIN_AVDD, false, PULL_NONE, 2);
+	 * power-on and not a rail that never fell -- unless it is not ours to switch: gpio132 is the
+	 * panel's analog rail too, and pulling it down under a running display takes the screen with it. */
+	if (!noavdd) {
+		gpio_output(PIN_AVDD, false, PULL_NONE, 2);
+	}
 	gpio_output(PIN_RESET, false, PULL_UP, 8);
 	gpio_configure(PIN_INT, 0, PULL_UP, 8, false);
 	sleep_ms(30);
@@ -900,6 +937,8 @@ haydn_touch_thread(__unused void *parameter, __unused wait_result_t result)
 	uint8_t high = 0, low = 0;
 	unsigned idle_looks;
 	uint8_t zero = 0;
+
+	say("haydn-touch: the thread is up\n");
 
 	PE_parse_boot_argn("touch_poll_us", &poll_us, sizeof(poll_us));
 	PE_parse_boot_argn("touch_lat", &latency, sizeof(latency));
@@ -1034,10 +1073,11 @@ haydn_touch_thread(__unused void *parameter, __unused wait_result_t result)
 				redwood_tl("tl: c before %llu seen %llu read %llu\n", 0ULL, looked, mach_absolute_time());
 			}
 		}
-		if (tick % (60 * (1000000 / poll_us)) == 0) {
-			say("haydn-touch: so far %u reports in %u looks (%u bad), %u finger positions, the last at %u, %u; "
-			    "interrupt line %s\n", seen.reports, seen.polls, seen.bad, seen.touches, seen.last_x,
-			    seen.last_y, gpio_get(PIN_INT) ? "high" : "low");
+		if (tick % (15 * (1000000 / poll_us)) == 0) {
+			say("haydn-touch: so far %u reports in %u looks (%u bad), %u finger positions, %u presses, "
+			    "%u lifts, the last at %u, %u; interrupt line %s\n", seen.reports, seen.polls, seen.bad,
+			    seen.touches, seen.presses, seen.lifts, seen.last_x, seen.last_y,
+			    gpio_get(PIN_INT) ? "high" : "low");
 		}
 		sleep_us(poll_us);
 	}
@@ -1055,6 +1095,8 @@ redwood_haydn_touch_init(void)
 	bool ours = PE_parse_boot_argn("haydn_touch", &enabled, sizeof(enabled)) && enabled;
 	thread_t thread;
 
+	printf("redwood-touch: haydn_touch %u, this kernel %s\n", enabled, ours ? "drives the touch screen" : "does not");
+
 #ifdef ARM64_BOARD_CONFIG_HAYDN
 	if (!ours) {
 		ours = PE_parse_boot_argn("touchscreen", &enabled, sizeof(enabled)) && enabled;
@@ -1071,7 +1113,9 @@ redwood_haydn_touch_init(void)
 	PE_parse_boot_argn("touch_flip", &flip, sizeof(flip));
 	if (kernel_thread_start(haydn_touch_thread, NULL, &thread) == KERN_SUCCESS) {
 		thread_deallocate(thread);
+		printf("redwood-touch: the touch thread is running\n");
 		return true;
 	}
+	printf("redwood-touch: cannot start the touch thread\n");
 	return false;
 }
